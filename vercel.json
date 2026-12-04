@@ -1,20 +1,28 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["sin1"],
-  "installCommand": "cd app && bun install",
-  "buildCommand": "cd app && bun run build",
-  "outputDirectory": "app/.vercel/output/static",
+  "framework": null,
+  "installCommand": "echo 'no install step'",
+  "buildCommand": "echo 'static files come from public/'",
+  "outputDirectory": "public",
+  "regions": [
+    "sin1"
+  ],
+  "functions": {
+    "api/vercel.rs": {
+      "maxDuration": 30,
+      "regions": [
+        "sin1"
+      ],
+      "includeFiles": "dist/assets/**"
+    }
+  },
   "rewrites": [
     {
-      "source": "/:name/:num",
+      "source": "/",
       "destination": "/api/vercel"
     },
     {
-      "source": "/:name",
-      "destination": "/api/vercel"
-    },
-    {
-      "source": "/api/:path*",
+      "source": "/:path*",
       "destination": "/api/vercel"
     }
   ]
