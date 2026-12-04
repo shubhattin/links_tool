@@ -1,9 +1,8 @@
-## Watch Rust while you edit (`cargo-watch`)
-
-Install using `cargo install cargo-watch` or another binary distribution source (e.g., brew, pacman, dnf).  
+## Dev server
 
 ```bash
-cargo watch -w src -x 'run --bin main'
+cargo install topcoat-cli --version 0.12.1 --locked
+PORT=5778 topcoat dev --bin main     # rebuilds, bundles assets and reloads on change
 ```
 
 ---
@@ -12,18 +11,21 @@ cargo watch -w src -x 'run --bin main'
 
 | Variable | Used by |
 |----------|---------|
-| `PG_DATABASE_URL` | **`links_tool`** binaries (`main`, `api`), **`db_*` examples** (default **dev** mode), and **`migrate`** (or pass **`-u`**) |
-| `PG_DATABASE_URL1` | **`db_*` examples** with **`--prod`** |
-| `DATABASE_SCHEMA` | Optional Postgres search path for **`cargo run -p migration`** (default `public`) |
-| `LISTEN_ADDR` / `PORT` | Local `main` server |
+| `PG_DATABASE_URL` | the app (`main`, `vercel`), **`migrate`** (or pass **`-u`**), `db_*` examples (default **dev** mode), `set_password` |
+| `PG_DATABASE_URL1` | `db_*` examples and `set_password` with **`--prod`** |
+| `DATABASE_SCHEMA` | Optional Postgres search path (default `public`) |
+| `JWT_SECRET` | Key for the encrypted OAuth state cookie (required) |
+| `AUTH_BASE_URL` / `FRONTEND_URL` | Origin for OAuth callback URLs (optional) |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | OAuth providers (each optional) |
+| `HOST` / `PORT` | Local `main` server (default `127.0.0.1:5778`; `topcoat dev` needs `PORT` set) |
 
-## Build & run (Rust)
+## Build & check
 
 ```bash
-cargo check --workspace --all-targets
-cargo build -p links_tool --release    # prod-like only when needed
-cargo run -p links_tool --bin main
-cargo run -p links_tool --bin api   # Vercel-style entry
+cargo test --workspace
+cargo clippy --workspace --all-targets
+topcoat fmt --rustfmt
+./build.sh                            # release binary + dist/assets, as on Vercel
 ```
 
 ## SeaORM migrations
@@ -56,6 +58,16 @@ sea-orm-cli migrate generate descriptive_name_here
 
 Edit the generated `m*_*.rs` and register it inside `migration/src/lib.rs`.
 
+## Password logins
+
+Public sign-up is disabled. Create a user, or set/reset the password of an
+existing one (`--admin` also grants the admin role):
+
+```bash
+cargo run --example set_password -- admin@example.org --admin --name "Site Admin"
+LINKS_TOOL_PASSWORD='…' cargo run --example set_password -- admin@example.org --prod
+```
+
 ## JSON export / import (dev tooling)
 
 Outputs land under **`./export_out/`** at the Rust project root (**gitignored**; **`db_import`** creates the directory if absent).
@@ -68,9 +80,9 @@ Outputs land under **`./export_out/`** at the Rust project root (**gitignored**;
 Pass flags **after** `--` with `cargo run`:
 
 ```bash
-cargo run -p links_tool --example db_export
-cargo run -p links_tool --example db_export -- --prod
+cargo run --example db_export
+cargo run --example db_export -- --prod
 
-cargo run -p links_tool --example db_import
-cargo run -p links_tool --example db_import -- --prod
+cargo run --example db_import
+cargo run --example db_import -- --prod
 ```

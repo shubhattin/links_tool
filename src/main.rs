@@ -1,30 +1,23 @@
-use std::env;
-use tokio::net::TcpListener;
+//! Local server. Run with `topcoat dev` (rebuilds, bundles assets, reloads), or
+//! `topcoat asset bundle --bin main && cargo run --bin main`.
+//!
+//! Listens on `HOST`/`PORT` (default `127.0.0.1:5778`).
 
-type DynError = Box<dyn std::error::Error + Send + Sync>;
-
-const PORT: u16 = 5778;
+use links_tool::AssetSource;
 
 #[tokio::main]
-async fn main() -> Result<(), DynError> {
-    let _ = dotenvy::dotenv();
-    let _ = dotenvy::from_filename(".env.local");
-
-    let database_url = env::var("PG_DATABASE_URL")
-        .map_err(|_| "PG_DATABASE_URL must be set: missing environment variable")?;
-    let db = links_tool::db::connect(&database_url)
-        .await
-        .map_err(|e| format!("failed to connect to database: {e}"))?;
-
-    let state = links_tool::app::build_state(db)?;
-    let app = links_tool::app::router(state);
-
-    let host = env::var("LISTEN_ADDR").unwrap_or_else(|_| "0.0.0.0".into());
-    let port = env::var("PORT").unwrap_or_else(|_| PORT.to_string());
-    let addr = format!("{host}:{port}");
-    let listener = TcpListener::bind(&addr).await?;
-    eprintln!("listening on http://{}", listener.local_addr()?);
-
-    axum::serve(listener, app).await?;
-    Ok(())
+async fn main() {
+  let state = match links_tool::init_state().await {
+    Ok(state) => state,
+    Err(e) => {
+      eprintln!("startup failed: {e}");
+      std::process::exit(1);
+    }
+  };
+  if std::env::var_os("PORT").is_none() {
+    // SAFETY: single-threaded at this point (before the server starts).
+    unsafe { std::env::set_var("PORT", "5778") };
+  }
+  let router = links_tool::router(state, AssetSource::NextToExecutable);
+  topcoat::start(router).await.unwrap();
 }
