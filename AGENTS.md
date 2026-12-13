@@ -12,8 +12,8 @@ layout.
   read docs and source at the `v0.12.1` tag, not `main`. Its `llms.txt` is a
   good API overview.
 - SeaORM 2 on Postgres (`migration/` crate for schema changes).
-- Auth is our own, server side: argon2id passwords, Google (OIDC) and GitHub
-  (OAuth2) with PKCE, opaque DB-backed sessions via `topcoat::session`.
+- Auth is the shared Better Auth server (`PUBLIC_BETTER_AUTH_URL`, repo
+  `my_auth`): no user/session tables here. See "Auth and sessions".
 - Rust toolchain pinned to 1.100 (`rust-toolchain.toml`; Topcoat needs ≥ 1.99).
 
 ## Where things go
@@ -34,7 +34,7 @@ layout.
   --theme`. Its dark tokens exist twice (`.dark` and the
   `prefers-color-scheme` block for the System theme); keep both in sync.
 - `examples/`: ops tools that talk to Postgres directly (`db_export`,
-  `db_import`, `set_password`). Nothing calls the app over HTTP.
+  `db_import`). Nothing calls the app over HTTP.
 
 ## Public behaviour that must not change
 
@@ -44,8 +44,8 @@ layout.
   "Link Disabled"}`. `/{name}` requires the link to have no `{0}`;
   `/{name}/{num}` requires it. Database errors are an empty 500. Other
   unmatched paths are a plain-text `404 Not found: <path>`.
-- OAuth paths are registered with Google / GitHub:
-  `/api/auth/{google,github}` and `/api/auth/callback/{google,github}`.
+- `/api/auth/sign-in`, `/api/auth/sign-out` and `/api/auth/google` are this
+  app's form/redirect routes into the shared auth server.
 - Every top-level path the app owns must be in `RESERVED`
   (`src/utils/slug.rs`), or a short link could shadow it. Today that is
   `api`, `_topcoat` and the static files in `public/`. Put new form routes
@@ -61,7 +61,6 @@ cargo clippy --workspace --all-targets
 topcoat fmt --rustfmt                # the formatter (see below)
 ./build.sh                           # reproduce the Vercel artifacts
 cargo run -p migration -- up         # apply migrations
-cargo run --example set_password -- you@example.org --admin   # password login
 ```
 
 Running `target/debug/main` directly needs a matching bundle first:
@@ -137,29 +136,26 @@ us (here and in tsc-links):
 
 ## Auth and sessions
 
-- `topcoat::session` issues the token cookie (`__Host-session`, `Secure`,
-  `HttpOnly`, `SameSite=Lax`, 7 days). We store only its SHA-256 hash (hex) in
-  `session.token_hash` (`features/auth/sessions.rs`). Browsers accept
-  `Secure` cookies on `http://localhost`, so local dev works over HTTP.
-- `current_user` is memoized per request; banned users count as signed out.
-  `role == "admin"` is required for the admin UI and every procedure.
-- **Cookies can only be set before the response starts streaming; writing
-  later panics.** So sliding expiry (`sessions::refresh_if_due`, at most once
-  a day) runs in `gate()`, which pages must call at the top of the handler,
-  never from components.
+- Users and sessions live on the shared Better Auth server
+  (`PUBLIC_BETTER_AUTH_URL`). Its session cookie is set on the parent domain
+  (`.shubhattin.in`), so this app must be served from a subdomain of it.
+- `current_user` forwards the request's `Cookie` header to
+  `GET {auth}/api/auth/get-session` and is memoized per request; banned users
+  count as signed out. `role == "admin"` is required for the admin UI and
+  every procedure.
 - Sign-in / sign-out are form posts (`/api/auth/sign-in`,
-  `/api/auth/sign-out`) that redirect to `/`. Errors use `/?error=<code>`
-  (the convention the OAuth callbacks always had); the sign-in card shows the
-  code with `_` → space. A failed password sign-in remembers the email in a
-  5-minute `sign_in_email` cookie to refill the form.
-- OAuth state (CSRF state, PKCE verifier, OIDC nonce) is a **private**
-  (encrypted) cookie `oauth_ctx` on `Path=/api/auth`, 10 minutes. The key is
-  derived from `JWT_SECRET` (name kept from the JWT era).
-- Public sign-up is disabled. Create or reset password logins with
-  `cargo run --example set_password -- <email> [--admin]`.
-- A provider whose `*_CLIENT_ID` / `*_CLIENT_SECRET` is unset is hidden on the
-  sign-in screen. Callback URLs use `AUTH_BASE_URL` (or `FRONTEND_URL`), else
-  the request origin.
+  `/api/auth/sign-out`) that call the auth server server-side (with this
+  app's `Origin`, which the auth server must trust) and relay its
+  `Set-Cookie` headers before redirecting to `/`. The sign-in field takes an
+  email (contains `@`) or a username. Errors use `/?error=<code>`; the
+  sign-in card shows the code lower-cased with `_` → space. A failed password
+  sign-in remembers the identifier in a 5-minute `sign_in_email` cookie.
+- **Cookies can only be set before the response starts streaming; writing
+  later panics.** Only the form routes set cookies.
+- `GET /api/auth/google` redirects to the auth server's
+  `/api/social/google?callbackURL=<origin>/`, which runs Better Auth's Google
+  flow on the auth domain and returns to `/` (`?error=` on failure).
+- No sign-up here; accounts and roles are managed on the auth server.
 
 ## Assets
 
@@ -185,5 +181,5 @@ us (here and in tsc-links):
   before the rewrite.
 - Previews are behind Vercel Authentication: probe them with
   `vercel curl <path> --deployment <url>`.
-- OAuth sign-in only works on hosts whose callback URL is registered with the
-  provider (production); password sign-in works anywhere.
+- Sign-in only works on origins the auth server trusts (`*.shubhattin.in`,
+  localhost in dev); Vercel preview URLs are not among them.

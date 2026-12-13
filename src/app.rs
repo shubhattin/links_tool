@@ -22,7 +22,6 @@ use topcoat::{
     response::Response,
   },
   runtime::{Event, RuntimeLayer, signal},
-  session::SessionLifetime,
   tailwind,
   view::{View, view},
 };
@@ -30,7 +29,7 @@ use topcoat::{
 use crate::components::app_header::app_header;
 use crate::components::auth_screens::{no_access, sign_in_card};
 use crate::components::toast::{Toast, toaster};
-use crate::features::auth::{Gate, email_prefill, error_message, gate, sessions::SESSION_LIFETIME};
+use crate::features::auth::{Gate, email_prefill, error_message, gate};
 use crate::features::theme::theme;
 use crate::state::AppState;
 use crate::utils::config::EnvConfig;
@@ -79,17 +78,15 @@ pub async fn init_state() -> std::result::Result<AppState, String> {
   Ok(AppState {
     db,
     config: Arc::new(config),
+    http: reqwest::Client::new(),
   })
 }
 
 /// The application router.
 pub fn router(state: AppState, assets: AssetSource) -> Router {
-  let cookie_key = state.config.cookie_key.clone();
   module_router!()
     .discover()
     .with(state)
-    .with(cookie_key)
-    .with(SessionLifetime(SESSION_LIFETIME))
     .assets(assets.load())
     .layer(LayerFn::new(None::<&Path>, not_found))
     .layer(CookieLayer::new())

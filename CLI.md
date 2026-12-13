@@ -11,12 +11,10 @@ PORT=5778 topcoat dev --bin main     # rebuilds, bundles assets and reloads on c
 
 | Variable | Used by |
 |----------|---------|
-| `PG_DATABASE_URL` | the app (`main`, `vercel`), **`migrate`** (or pass **`-u`**), `db_*` examples (default **dev** mode), `set_password` |
-| `PG_DATABASE_URL1` | `db_*` examples and `set_password` with **`--prod`** |
+| `PG_DATABASE_URL` | the app (`main`, `vercel`), **`migrate`** (or pass **`-u`**), `db_*` examples (default **dev** mode) |
+| `PG_DATABASE_URL1` | `db_*` examples with **`--prod`** |
 | `DATABASE_SCHEMA` | Optional Postgres search path (default `public`) |
-| `JWT_SECRET` | Key for the encrypted OAuth state cookie (required) |
-| `AUTH_BASE_URL` / `FRONTEND_URL` | Origin for OAuth callback URLs (optional) |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | OAuth providers (each optional) |
+| `PUBLIC_BETTER_AUTH_URL` | Shared Better Auth server (required), e.g. `https://auth.shubhattin.in`; local `http://localhost:5199` |
 | `HOST` / `PORT` | Local `main` server (default `127.0.0.1:5778`; `topcoat dev` needs `PORT` set) |
 
 ## Build & check
@@ -58,15 +56,10 @@ sea-orm-cli migrate generate descriptive_name_here
 
 Edit the generated `m*_*.rs` and register it inside `migration/src/lib.rs`.
 
-## Password logins
+## Users
 
-Public sign-up is disabled. Create a user, or set/reset the password of an
-existing one (`--admin` also grants the admin role):
-
-```bash
-cargo run --example set_password -- admin@example.org --admin --name "Site Admin"
-LINKS_TOOL_PASSWORD='…' cargo run --example set_password -- admin@example.org --prod
-```
+Users, passwords and roles live on the shared auth server (my_auth). The admin UI
+needs `role = admin` there.
 
 ## JSON export / import (dev tooling)
 
