@@ -44,7 +44,8 @@ layout.
   "Link Disabled"}`. `/{name}` requires the link to have no `{0}`;
   `/{name}/{num}` requires it. Database errors are an empty 500. Other
   unmatched paths are a plain-text `404 Not found: <path>`.
-- `/api/auth/sign-in`, `/api/auth/sign-out` and `/api/auth/google` are this
+- `/api/auth/sign-in`, `/api/auth/sign-out`, `/api/auth/google` and
+  `/api/auth/github` are this
   app's form/redirect routes into the shared auth server.
 - Every top-level path the app owns must be in `RESERVED`
   (`src/utils/slug.rs`), or a short link could shadow it. Today that is
@@ -152,9 +153,9 @@ us (here and in tsc-links):
   sign-in remembers the identifier in a 5-minute `sign_in_email` cookie.
 - **Cookies can only be set before the response starts streaming; writing
   later panics.** Only the form routes set cookies.
-- `GET /api/auth/google` redirects to the auth server's
-  `/api/social/google?callbackURL=<origin>/`, which runs Better Auth's Google
-  flow on the auth domain and returns to `/` (`?error=` on failure).
+- `GET /api/auth/{google,github}` redirects to the auth server's
+  `/api/social/{provider}?callbackURL=<origin>/`, which runs Better Auth's
+  OAuth flow on the auth domain and returns to `/` (`?error=` on failure).
 - No sign-up here; accounts and roles are managed on the auth server.
 
 ## Assets
