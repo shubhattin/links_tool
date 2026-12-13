@@ -1,22 +1,20 @@
-//! Authentication, entirely server side: email/password (argon2id) and
-//! Google / GitHub OAuth, with opaque DB-backed sessions.
+//! Authentication via the shared Better Auth server (`PUBLIC_BETTER_AUTH_URL`).
 //!
-//! - [`current_user`]: the signed-in user for this request (memoized), from
-//!   the session cookie and the `session` table. Banned users count as signed
-//!   out.
-//! - [`gate`]: what a page should show (sign-in, no access, admin UI). Also
-//!   slides the session expiry, so it must run at the top of the page handler.
-//! - [`require_admin`]: guard for every procedure and form route that touches
-//!   admin data (they have their own HTTP endpoints and skip page guards).
-//! - `POST /api/auth/sign-in` / `POST /api/auth/sign-out`: form posts that
-//!   redirect back to `/`. Sign-in errors come back as `/?error=<code>`, the
-//!   same convention the OAuth callbacks have always used.
+//! The session cookie belongs to the auth server and is shared across subdomains, so this app
+//! keeps no user/session tables:
+//!
+//! - [`current_user`]: forwards the request's `Cookie` header to
+//!   `GET {auth}/api/auth/get-session` (memoized per request). Banned users count as signed out.
+//! - [`gate`]: what a page should show (sign-in, no access, admin UI).
+//! - [`require_admin`]: guard for every procedure and form route that touches admin data.
+//! - `POST /api/auth/sign-in` / `POST /api/auth/sign-out`: form posts relayed to the auth server;
+//!   its `Set-Cookie` headers are passed back to the browser. Errors come back as
+//!   `/?error=<code>`.
+//! - `GET /api/auth/google`: hands off to the auth server's Google flow, which returns to `/`.
 
-pub mod oauth;
-pub mod password;
-pub mod sessions;
-
+use http::header::{COOKIE, HeaderValue, ORIGIN, SET_COOKIE};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use topcoat::{
   Result,
   context::{Cx, context, memoize},
@@ -25,62 +23,82 @@ use topcoat::{
     content::Form,
     error::{SeeOther, forbidden, internal_server_error, see_other, unauthorized},
     request::headers,
+    response::response_headers,
     route,
   },
-  session,
 };
 
-use crate::entities::{account, user};
 use crate::state::AppState;
-use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 
-/// Provider id for email/password accounts.
-pub const CREDENTIAL_PROVIDER: &str = "credential";
-/// Role for new users (OAuth sign-up).
-pub const DEFAULT_USER_ROLE: &str = "user";
-/// Role required for the links admin UI.
+/// Role required for the links admin UI (auth-server `user.role`).
 pub const ADMIN_ROLE: &str = "admin";
 
-pub type User = user::Model;
+/// The signed-in user, as returned by the auth server's `get-session`.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+  pub id: String,
+  pub name: String,
+  pub email: String,
+  #[serde(default)]
+  pub email_verified: bool,
+  #[serde(default)]
+  pub role: String,
+  #[serde(default)]
+  pub banned: Option<bool>,
+}
 
 pub fn is_admin(user: &User) -> bool {
   user.role == ADMIN_ROLE
-}
-
-pub(crate) fn normalize_email(email: &str) -> Option<String> {
-  let email = email.trim().to_lowercase();
-  if email.is_empty() || !email.contains('@') || email.len() > 320 {
-    return None;
-  }
-  Some(email)
 }
 
 fn state(cx: &Cx) -> &AppState {
   context::<AppState>(cx)
 }
 
+fn auth_url(cx: &Cx, path: &str) -> String {
+  format!("{}{path}", state(cx).config.auth_url)
+}
+
+fn request_cookie(cx: &Cx) -> Option<String> {
+  headers(cx)
+    .get(COOKIE)
+    .and_then(|v| v.to_str().ok())
+    .map(str::to_owned)
+}
+
+#[derive(Deserialize)]
+struct SessionPayload {
+  user: User,
+}
+
 /// The signed-in user, or `None` when signed out. Cached for the request.
 #[memoize(as_ref)]
 pub async fn current_user(cx: &Cx) -> Result<Option<User>> {
-  Ok(
-    current_session(cx)
-      .await?
-      .as_ref()
-      .map(|(_, user)| user.clone()),
-  )
-}
-
-/// The request's valid session record and its (non-banned) user.
-#[memoize(as_ref)]
-async fn current_session(cx: &Cx) -> Result<Option<(crate::entities::session::Model, User)>> {
-  let Some(hash) = session::token_hash(cx).await? else {
+  let Some(cookie) = request_cookie(cx) else {
     return Ok(None);
   };
-  let found = sessions::find(&state(cx).db, &hash).await.map_err(|e| {
-    eprintln!("session lookup failed: {e}");
+  let response = state(cx)
+    .http
+    .get(auth_url(cx, "/api/auth/get-session"))
+    .header(COOKIE, cookie)
+    .send()
+    .await
+    .and_then(|r| r.error_for_status())
+    .map_err(|e| {
+      eprintln!("auth server session lookup failed: {e}");
+      internal_server_error(e)
+    })?;
+  // Better Auth answers `null` when there is no valid session.
+  let payload: Option<SessionPayload> = response.json().await.map_err(|e| {
+    eprintln!("invalid get-session response: {e}");
     internal_server_error(e)
   })?;
-  Ok(found.filter(|(_, user)| !user.banned))
+  Ok(
+    payload
+      .map(|p| p.user)
+      .filter(|user| !user.banned.unwrap_or(false)),
+  )
 }
 
 /// Who is looking at an admin page.
@@ -90,15 +108,9 @@ pub enum Gate<'a> {
   Admin(&'a User),
 }
 
-/// Resolve the session for a page and slide its expiry. Pages render the
-/// sign-in / no-access screens themselves instead of erroring.
-///
-/// Call at the top of the page handler: refreshing sets a cookie, which is
-/// only possible before the response starts streaming.
+/// Resolve the session for a page. Pages render the sign-in / no-access screens themselves
+/// instead of erroring.
 pub async fn gate(cx: &Cx) -> Result<Gate<'_>> {
-  if let Some((row, _)) = current_session(cx).await?.as_ref() {
-    sessions::refresh_if_due(cx, &state(cx).db, row).await?;
-  }
   Ok(match current_user(cx).await?.as_ref() {
     None => Gate::SignedOut,
     Some(user) if is_admin(user) => Gate::Admin(user),
@@ -145,22 +157,22 @@ pub(crate) fn error_redirect(code: &str) -> SeeOther {
   see_other(format!("/?error={}", urlencoding::encode(code)))
 }
 
-/// Human-readable form of an `?error=` code (`invalid_credentials` →
-/// `invalid credentials`), as the old frontend displayed it.
+/// Human-readable form of an `?error=` code (`invalid_credentials` /
+/// `INVALID_USERNAME_OR_PASSWORD` → lower-case words).
 pub fn error_message(code: &str) -> String {
-  code.replace('_', " ")
+  code.replace('_', " ").to_lowercase()
 }
 
 // ---------------------------------------------------------------------------
-// Email prefill after a failed password sign-in
+// Identifier prefill after a failed password sign-in
 // ---------------------------------------------------------------------------
 
-const EMAIL_COOKIE: &str = "sign_in_email";
+const IDENTIFIER_COOKIE: &str = "sign_in_email";
 
 #[derive(Serialize, Deserialize)]
-struct EmailPrefill(String);
+struct IdentifierPrefill(String);
 
-fn email_jar(cx: &Cx) -> impl Cookies + '_ {
+fn prefill_jar(cx: &Cx) -> impl Cookies + '_ {
   cookies(cx)
     .default_path("/")
     .default_http_only(true)
@@ -168,86 +180,116 @@ fn email_jar(cx: &Cx) -> impl Cookies + '_ {
     .default_max_age(Duration::minutes(5))
 }
 
-/// The email typed into the last failed sign-in, to refill the form.
+/// The email/username typed into the last failed sign-in, to refill the form.
 pub fn email_prefill(cx: &Cx) -> String {
-  match cookie_store::<EmailPrefill, _>(email_jar(cx), EMAIL_COOKIE).parse() {
+  match cookie_store::<IdentifierPrefill, _>(prefill_jar(cx), IDENTIFIER_COOKIE).parse() {
     Ok(Some(store)) => store.read().0.clone(),
     _ => String::new(),
   }
 }
 
 // ---------------------------------------------------------------------------
-// Form routes
+// Form routes (relayed to the auth server)
 // ---------------------------------------------------------------------------
+
+/// Pass the auth server's `Set-Cookie` headers on to the browser.
+fn relay_set_cookies(cx: &Cx, response: &reqwest::Response) {
+  let out = response_headers(cx);
+  for value in response.headers().get_all(SET_COOKIE) {
+    if let Ok(value) = HeaderValue::from_bytes(value.as_bytes()) {
+      out.append(SET_COOKIE, value);
+    }
+  }
+}
+
+#[derive(Deserialize)]
+struct AuthError {
+  code: Option<String>,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct SignInForm {
+  /// Email address or username.
   email: String,
   password: String,
 }
 
-/// Check email + password. `Err(code)` for the `?error=` redirect.
-async fn verify_password_sign_in(
-  state: &AppState,
-  form: &SignInForm,
-) -> std::result::Result<User, &'static str> {
-  let email = normalize_email(&form.email).ok_or("invalid_email")?;
-  let db_error = |e: sea_orm::DbErr| {
-    eprintln!("sign-in database error: {e}");
-    "database_error"
-  };
-  let user = user::Entity::find()
-    .filter(user::Column::Email.eq(&email))
-    .one(&state.db)
-    .await
-    .map_err(db_error)?
-    .ok_or("invalid_credentials")?;
-  let credential = account::Entity::find()
-    .filter(account::Column::UserId.eq(user.id.clone()))
-    .filter(account::Column::ProviderId.eq(CREDENTIAL_PROVIDER))
-    .one(&state.db)
-    .await
-    .map_err(db_error)?
-    .ok_or("invalid_credentials")?;
-  let hash = credential
-    .password
-    .as_deref()
-    .ok_or("invalid_credentials")?;
-  if !password::verify_password(&form.password, hash) {
-    return Err("invalid_credentials");
-  }
-  if user.banned {
-    return Err("account_banned");
-  }
-  Ok(user)
-}
-
-/// `POST /api/auth/sign-in` (form: `email`, `password`).
+/// `POST /api/auth/sign-in` (form: `email` (email or username), `password`).
 #[route(POST "/api/auth/sign-in")]
 pub async fn sign_in(cx: &Cx, Form(form): Form<SignInForm>) -> Result<SeeOther> {
-  let state = state(cx);
-  let prefill = cookie_store::<EmailPrefill, _>(email_jar(cx), EMAIL_COOKIE);
-  match verify_password_sign_in(state, &form).await {
-    Ok(user) => {
+  let identifier = form.email.trim();
+  let (path, body) = if identifier.contains('@') {
+    (
+      "/api/auth/sign-in/email",
+      json!({ "email": identifier, "password": form.password }),
+    )
+  } else {
+    (
+      "/api/auth/sign-in/username",
+      json!({ "username": identifier, "password": form.password }),
+    )
+  };
+  let result = state(cx)
+    .http
+    .post(auth_url(cx, path))
+    .header(ORIGIN, public_origin(cx))
+    .json(&body)
+    .send()
+    .await;
+
+  let prefill = cookie_store::<IdentifierPrefill, _>(prefill_jar(cx), IDENTIFIER_COOKIE);
+  let code = match result {
+    Ok(response) if response.status().is_success() => {
+      relay_set_cookies(cx, &response);
       prefill.remove();
-      sessions::create(cx, &state.db, &user.id).await?;
-      Ok(see_other("/"))
+      return Ok(see_other("/"));
     }
-    Err(code) => {
-      let email: String = form.email.trim().chars().take(320).collect();
-      if let Err(e) = prefill.set(EmailPrefill(email)).commit() {
-        eprintln!("could not store sign-in email: {e}");
-      }
-      Ok(error_redirect(code))
+    Ok(response) => response
+      .json::<AuthError>()
+      .await
+      .ok()
+      .and_then(|e| e.code)
+      .unwrap_or_else(|| "invalid_credentials".to_owned()),
+    Err(e) => {
+      eprintln!("auth server sign-in failed: {e}");
+      "auth_unavailable".to_owned()
     }
+  };
+  let typed: String = identifier.chars().take(320).collect();
+  if let Err(e) = prefill.set(IdentifierPrefill(typed)).commit() {
+    eprintln!("could not store sign-in identifier: {e}");
   }
+  Ok(error_redirect(&code))
 }
 
-/// `POST /api/auth/sign-out`: end the session and return home.
+/// `POST /api/auth/sign-out`: end the session on the auth server and return home.
 #[route(POST "/api/auth/sign-out")]
 pub async fn sign_out(cx: &Cx) -> Result<SeeOther> {
-  sessions::stop(cx, &state(cx).db).await?;
+  let mut request = state(cx)
+    .http
+    .post(auth_url(cx, "/api/auth/sign-out"))
+    .header(ORIGIN, public_origin(cx))
+    .json(&json!({}));
+  if let Some(cookie) = request_cookie(cx) {
+    request = request.header(COOKIE, cookie);
+  }
+  match request.send().await {
+    Ok(response) => relay_set_cookies(cx, &response),
+    Err(e) => eprintln!("auth server sign-out failed: {e}"),
+  }
   Ok(see_other("/"))
+}
+
+/// `GET /api/auth/google`: start Google sign-in on the auth server; it returns to `/`
+/// (with `?error=<code>` on failure).
+#[route(GET "/api/auth/google")]
+pub async fn google(cx: &Cx) -> Result<SeeOther> {
+  let home = format!("{}/", public_origin(cx));
+  let home = urlencoding::encode(&home);
+  Ok(see_other(auth_url(
+    cx,
+    &format!("/api/social/google?callbackURL={home}&errorCallbackURL={home}"),
+  )))
 }
 
 #[cfg(test)]
@@ -255,17 +297,21 @@ mod tests {
   use super::*;
 
   #[test]
-  fn email_normalization() {
+  fn error_codes_read_as_text() {
+    assert_eq!(error_message("invalid_credentials"), "invalid credentials");
     assert_eq!(
-      normalize_email("  Admin@Example.org ").as_deref(),
-      Some("admin@example.org")
+      error_message("INVALID_USERNAME_OR_PASSWORD"),
+      "invalid username or password"
     );
-    assert!(normalize_email("nope").is_none());
-    assert!(normalize_email("   ").is_none());
   }
 
   #[test]
-  fn error_codes_read_as_text() {
-    assert_eq!(error_message("invalid_credentials"), "invalid credentials");
+  fn session_user_parses() {
+    let raw = r#"{"session":{},"user":{"id":"u1","name":"A","email":"a@b.c","emailVerified":true,"role":"admin","banned":false,"image":null}}"#;
+    let SessionPayload { user } = serde_json::from_str(raw).unwrap();
+    assert!(is_admin(&user));
+    assert!(user.email_verified);
+    let none: Option<SessionPayload> = serde_json::from_str("null").unwrap();
+    assert!(none.is_none());
   }
 }
