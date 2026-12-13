@@ -2,7 +2,7 @@
 
 Short links (`/{id}` and `/{id}/{num}` redirects) plus an admin UI to manage
 them. One Rust crate built with [Topcoat](https://github.com/tokio-rs/topcoat):
-server-rendered pages. Sign-in (email/username + password, or Google) goes
+server-rendered pages. Sign-in (email/username + password, Google or GitHub) goes
 through the shared Better Auth server (`PUBLIC_BETTER_AUTH_URL`).
 
 Conventions, quirks and deployment details for contributors are in

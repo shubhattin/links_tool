@@ -10,7 +10,8 @@
 //! - `POST /api/auth/sign-in` / `POST /api/auth/sign-out`: form posts relayed to the auth server;
 //!   its `Set-Cookie` headers are passed back to the browser. Errors come back as
 //!   `/?error=<code>`.
-//! - `GET /api/auth/google`: hands off to the auth server's Google flow, which returns to `/`.
+//! - `GET /api/auth/google` / `GET /api/auth/github`: hand off to the auth server's social
+//!   sign-in flow, which returns to `/`.
 
 use http::header::{COOKIE, HeaderValue, ORIGIN, SET_COOKIE};
 use serde::{Deserialize, Serialize};
@@ -280,16 +281,27 @@ pub async fn sign_out(cx: &Cx) -> Result<SeeOther> {
   Ok(see_other("/"))
 }
 
-/// `GET /api/auth/google`: start Google sign-in on the auth server; it returns to `/`
-/// (with `?error=<code>` on failure).
-#[route(GET "/api/auth/google")]
-pub async fn google(cx: &Cx) -> Result<SeeOther> {
+/// Start `provider` sign-in on the auth server; it returns to `/` (with `?error=<code>` on
+/// failure).
+fn social_sign_in(cx: &Cx, provider: &str) -> SeeOther {
   let home = format!("{}/", public_origin(cx));
   let home = urlencoding::encode(&home);
-  Ok(see_other(auth_url(
+  see_other(auth_url(
     cx,
-    &format!("/api/social/google?callbackURL={home}&errorCallbackURL={home}"),
-  )))
+    &format!("/api/social/{provider}?callbackURL={home}&errorCallbackURL={home}"),
+  ))
+}
+
+/// `GET /api/auth/google`: Google sign-in via the auth server.
+#[route(GET "/api/auth/google")]
+pub async fn google(cx: &Cx) -> Result<SeeOther> {
+  Ok(social_sign_in(cx, "google"))
+}
+
+/// `GET /api/auth/github`: GitHub sign-in via the auth server.
+#[route(GET "/api/auth/github")]
+pub async fn github(cx: &Cx) -> Result<SeeOther> {
+  Ok(social_sign_in(cx, "github"))
 }
 
 #[cfg(test)]
