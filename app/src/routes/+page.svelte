@@ -46,38 +46,11 @@
   </Card.Root>
 {:else}
   <Card.Root class="mx-auto max-w-md">
-    <!-- Currently disabled signup via email/password -->
-    <!-- <Card.Header>
-      <div class="flex gap-2">
-        <Button
-          variant={panel === 'sign-in' ? 'default' : 'ghost'}
-          size="sm"
-          type="button"
-          aria-pressed={panel === 'sign-in'}
-          onclick={() => switchPanel('sign-in')}>Sign in</Button
-        >
-        <Button
-          variant={panel === 'sign-up' ? 'default' : 'ghost'}
-          size="sm"
-          type="button"
-          aria-pressed={panel === 'sign-up'}
-          onclick={() => switchPanel('sign-up')}>Sign up</Button
-        >
-      </div>
-      <Card.Title>{panel === 'sign-in' ? 'Sign in' : 'Create an account'}</Card.Title>
-      <Card.Description>
-        {#if panel === 'sign-in'}
-          Use your email and password to continue.
-        {:else}
-          Sign up with email and password. No verification step for now.
-        {/if}
-      </Card.Description>
-    </Card.Header> -->
+    <Card.Header>
+      <Card.Title>Sign in</Card.Title>
+      <Card.Description>Use your account on the shared auth server.</Card.Description>
+    </Card.Header>
     <Card.Content>
-      <!-- {#if panel === 'sign-in'}
-      {:else}
-      <SignUp />
-      {/if} -->
       <SignIn />
     </Card.Content>
   </Card.Root>

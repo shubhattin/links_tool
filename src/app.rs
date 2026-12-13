@@ -1,4 +1,4 @@
-use crate::auth::load_jwt_secret;
+use crate::auth::load_auth_url;
 use crate::db::DbPool;
 use crate::with_require_admin;
 use axum::Router;
@@ -15,7 +15,8 @@ pub use crate::state::AppState;
 pub fn build_state(db: DbPool) -> Result<crate::state::AppState, String> {
     Ok(AppState {
         db,
-        jwt_secret: load_jwt_secret()?,
+        auth_url: load_auth_url()?,
+        http: reqwest::Client::new(),
     })
 }
 
@@ -56,7 +57,6 @@ fn compose_openapi_router(state: Option<&AppState>) -> OpenApiRouter<AppState> {
     };
 
     router
-        .nest("/api/auth", crate::auth::openapi_router())
         .nest(
             "/api/links",
             with_require_admin!(crate::routes::links::openapi_router(), state),
@@ -65,12 +65,12 @@ fn compose_openapi_router(state: Option<&AppState>) -> OpenApiRouter<AppState> {
         .fallback(fallback)
 }
 
-/// Composed OpenAPI-aware router (auth + links + redirects).
+/// Composed OpenAPI-aware router (links + redirects).
 pub fn openapi_router() -> OpenApiRouter<AppState> {
     compose_openapi_router(None)
 }
 
-/// Axum router for redirect API and auth (no Vercel-specific layers).
+/// Axum router for the links API and redirects (no Vercel-specific layers).
 pub fn router(state: AppState) -> Router {
     compose_openapi_router(Some(&state))
         .with_state(state)

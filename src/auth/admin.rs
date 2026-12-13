@@ -1,20 +1,18 @@
 //! Auth / admin middleware for protected API routes.
 //!
 //! Stack as outer → inner: [`insert_auth_info`] then [`require_admin`].
-//! `insert_auth_info` verifies the session and inserts [`AuthUser`] (`Arc` inside) into
+//! `insert_auth_info` resolves the session on the shared auth server and inserts [`AuthUser`] (`Arc` inside) into
 //! request extensions; `require_admin` only checks `role == admin` from that value.
 //! Handlers can take [`AuthUser`] via [`FromRequestParts`] (cheap `Arc` clone).
 
-use super::routes::{AuthUser, AuthUserInner};
-use super::{ACCESS_COOKIE_NAME, ADMIN_ROLE, ErrorBody, cookie_value, verify_access_token};
-use crate::entities::user;
+use super::session::{SessionError, fetch_session};
+use super::{ADMIN_ROLE, AuthUser, ErrorBody};
 use crate::state::AppState;
 use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use sea_orm::EntityTrait;
 use std::sync::Arc;
 
 fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
@@ -27,36 +25,24 @@ fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
         .into_response()
 }
 
-/// Verify access cookie, load user, reject banned accounts, insert [`AuthUser`] into extensions.
+/// Resolve the session on the auth server, reject banned accounts, insert [`AuthUser`].
 pub async fn insert_auth_info(
     State(state): State<AppState>,
     mut request: Request,
     next: Next,
 ) -> Response {
-    let Some(token) = cookie_value(request.headers(), ACCESS_COOKIE_NAME) else {
-        return json_error(StatusCode::UNAUTHORIZED, "not authenticated");
+    let user = match fetch_session(&state, request.headers()).await {
+        Ok(user) => user,
+        Err(SessionError::Unauthenticated) => {
+            return json_error(StatusCode::UNAUTHORIZED, "not authenticated");
+        }
+        Err(SessionError::Banned) => return json_error(StatusCode::FORBIDDEN, "account banned"),
+        Err(SessionError::Upstream) => {
+            return json_error(StatusCode::BAD_GATEWAY, "auth server unavailable");
+        }
     };
 
-    let Ok(claims) = verify_access_token(&state.jwt_secret, &token) else {
-        return json_error(StatusCode::UNAUTHORIZED, "invalid token");
-    };
-
-    let user = match user::Entity::find_by_id(&claims.sub).one(&state.db).await {
-        Ok(Some(user)) => user,
-        Ok(None) => return json_error(StatusCode::UNAUTHORIZED, "not authenticated"),
-        Err(_) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal server error"),
-    };
-
-    if user.banned {
-        return json_error(StatusCode::FORBIDDEN, "account banned");
-    }
-
-    request
-        .extensions_mut()
-        .insert(AuthUser(Arc::new(AuthUserInner {
-            user_id: user.id,
-            role: user.role,
-        })));
+    request.extensions_mut().insert(AuthUser(Arc::new(user)));
 
     next.run(request).await
 }

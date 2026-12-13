@@ -4,7 +4,7 @@ use utoipa::Modify;
 use utoipa::OpenApi;
 use utoipa::openapi::security::{ApiKey, ApiKeyValue, SecurityScheme};
 
-use crate::auth::{ErrorBody, SessionResponse, SignInBody, SignUpBody, UserDto};
+use crate::auth::ErrorBody;
 use crate::redirect::DetailResponse;
 use crate::routes::links::{CreateLinkBody, LinkDto, LinksListResponse, UpdateLinkBody};
 
@@ -14,13 +14,9 @@ use crate::routes::links::{CreateLinkBody, LinkDto, LinksListResponse, UpdateLin
     info(
         title = "Links Tool API",
         version = "0.1.0",
-        description = "Short-link redirects, link catalog, and cookie-based authentication."
+        description = "Short-link redirects and link catalog. Auth: shared Better Auth session cookie."
     ),
     components(schemas(
-        SignUpBody,
-        SignInBody,
-        UserDto,
-        SessionResponse,
         ErrorBody,
         DetailResponse,
         LinkDto,
@@ -30,7 +26,6 @@ use crate::routes::links::{CreateLinkBody, LinkDto, LinksListResponse, UpdateLin
     )),
     modifiers(&SecurityAddon),
     tags(
-        (name = "auth", description = "Email/password and OAuth social auth (HttpOnly cookies)"),
         (name = "links", description = "Short-link catalog (authenticated)"),
         (name = "redirect", description = "Short-link redirects (SvelteKit parity error bodies)")
     )
@@ -44,11 +39,9 @@ impl Modify for SecurityAddon {
         if let Some(components) = openapi.components.as_mut() {
             components.add_security_scheme(
                 "access_cookie",
-                SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new("access_token"))),
-            );
-            components.add_security_scheme(
-                "refresh_cookie",
-                SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new("refresh_token"))),
+                SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new(
+                    "better-auth.session_token",
+                ))),
             );
         }
     }
